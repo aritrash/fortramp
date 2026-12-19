@@ -147,9 +147,9 @@ contains
         end do
 
         if (inverse) then
-            sign_im = 1.0_dp
-        else
             sign_im = -1.0_dp
+        else
+            sign_im = 1.0_dp
         end if
 
         half_len = 1_i32
@@ -163,7 +163,6 @@ contains
                     idx2 = idx1 + half_len
                     wr   = tw_re(tw_idx)
                     wi   = tw_im(tw_idx) * sign_im
-                    if (inverse) wi = -tw_im(tw_idx)
                     tr       = wr * re(idx2) - wi * im(idx2)
                     ti       = wr * im(idx2) + wi * re(idx2)
                     re(idx2) = re(idx1) - tr
