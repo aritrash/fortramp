@@ -194,7 +194,7 @@ contains
         real(dp),            intent(in)  :: lambda
         real(dp),            intent(out) :: i_mag, s_mag
 
-        real(dp) :: u, u_abs, inv_l, mag_norm
+        real(dp) :: u, u_abs, u2, inv_l, mag_norm, e_u, inv_e, sh_u, ch_u
 
         inv_l = 1.0_dp / tr%l_mag
 
@@ -209,8 +209,18 @@ contains
         u_abs = abs(u)
 
         if (u_abs <= U_LIN) then
-            i_mag = tr%lambda_sat * inv_l * sinh(u)
-            s_mag = inv_l * cosh(u)
+            if (u_abs < 1.0e-2_dp) then
+                u2   = u * u
+                sh_u = u * (1.0_dp + u2 * (1.0_dp / 6.0_dp + u2 * (1.0_dp / 120.0_dp)))
+                ch_u = 1.0_dp + u2 * (0.5_dp + u2 * (1.0_dp / 24.0_dp))
+            else
+                e_u   = exp(u)
+                inv_e = 1.0_dp / e_u
+                sh_u  = 0.5_dp * (e_u - inv_e)
+                ch_u  = 0.5_dp * (e_u + inv_e)
+            end if
+            i_mag = tr%lambda_sat * inv_l * sh_u
+            s_mag = inv_l * ch_u
         else
             ! Odd-symmetric C1 tangent continuation beyond |u| = U_LIN
             mag_norm = tr%sinh_lin + tr%cosh_lin * (u_abs - U_LIN)

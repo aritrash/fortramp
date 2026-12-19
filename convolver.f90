@@ -17,11 +17,11 @@ module convolver_mod
     integer(i32), parameter :: CONV_NORM_L1     = 2_i32   ! 1 / sum(|h|)
 
     ! UPOLS FFT geometry: 512-sample hop (~10.67 ms @ 48 kHz), 1024-pt FFT
-    integer(i32), parameter :: LOG2_N    = 10_i32
-    integer(i32), parameter :: N_FFT     = 1024_i32
-    integer(i32), parameter :: BLK       = 512_i32
-    integer(i32), parameter :: N_HALF    = 512_i32
-    integer(i32), parameter :: MAX_PARTS = 128_i32
+    integer(i32), parameter :: LOG2_N    = 8_i32
+    integer(i32), parameter :: N_FFT     = 256_i32
+    integer(i32), parameter :: BLK       = 128_i32
+    integer(i32), parameter :: N_HALF    = 128_i32
+    integer(i32), parameter :: MAX_PARTS = 256_i32
     integer(i32), parameter :: MAX_TAPS  = MAX_PARTS * BLK   ! 65,536 taps (~1.365 s @ 48 kHz)
 
     real(dp), parameter :: PI        = 3.14159265358979323846_dp

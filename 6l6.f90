@@ -64,6 +64,14 @@ module tube_6l6_mod
         real(dp) :: kp       = KP_6L6
         real(dp) :: kvb      = KVB_6L6
         real(dp) :: k_health = 1.0_dp   ! Emission scaling (1.0 = nominal)
+        real(dp) :: inv_mu   = 1.0_dp / MU_6L6
+        real(dp) :: inv_kp   = 1.0_dp / KP_6L6
+        real(dp) :: inv_kvb  = 1.0_dp / KVB_6L6
+        real(dp) :: ex_m1    = EX_6L6 - 1.0_dp
+        real(dp) :: c_p      = 2.0_dp / KG1_6L6
+        real(dp) :: c_g2     = 2.0_dp / KG2_6L6
+        real(dp) :: last_ip  = 0.0_dp
+        real(dp) :: last_ig2 = 0.0_dp
 
         ! Embedded helper devices
         type(sidiode_t)   :: grid_diode
@@ -145,6 +153,15 @@ contains
             t%kvb = KVB_6L6
         end if
 
+        t%inv_mu   = 1.0_dp / t%mu
+        t%inv_kp   = 1.0_dp / t%kp
+        t%inv_kvb  = 1.0_dp / t%kvb
+        t%ex_m1    = t%ex - 1.0_dp
+        t%c_p      = (2.0_dp * t%k_health) / t%kg1
+        t%c_g2     = (2.0_dp * t%k_health) / t%kg2
+        t%last_ip  = 0.0_dp
+        t%last_ig2 = 0.0_dp
+
         call sidiode_init_custom(t%grid_diode, ng1, nk, IG_IS_6L6, IG_N_6L6)
         call capacitor_init(t%cg1p, np,  ng1, CG1P_6L6_UF)
         call capacitor_init(t%cg1k, ng1, nk,  CG1K_6L6_UF)
@@ -184,7 +201,7 @@ contains
 
         real(dp) :: u, x, exp_x, ln1pe, sigma
         real(dp) :: e1, de1_dvg2, de1_dvg1, e1_pow_m1, e1_pow, df_de1
-        real(dp) :: c_p, c_g2, ratio, at_val, dat_dv
+        real(dp) :: inv_vg2k, ratio, at_val, dat_dv
 
         ! Default cutoff state (also handles vg2k <= 0 or NaN vg2k)
         ip     = G_MIN_TUBE * vpk
@@ -197,24 +214,23 @@ contains
 
         if (.not. (vg2k > 0.0_dp)) return
 
-        u = (1.0_dp / t%mu) + (vg1k / vg2k)
-        x = t%kp * u
+        inv_vg2k = 1.0_dp / vg2k
+        u        = t%inv_mu + vg1k * inv_vg2k
+        x        = t%kp * u
 
         ! Numerically stable softplus ln(1 + exp(x)) and sigmoid derivative
         if (x > X_MAX_SOFT) then
             ln1pe    = x
             sigma    = 1.0_dp
-            ! Exact algebraic simplification for large x avoids cancellation:
-            !   E1 = Vg2k / mu + Vg1k  =>  dE1/dVg2k = 1/mu,  dE1/dVg1k = 1
-            e1       = (vg2k / t%mu) + vg1k
-            de1_dvg2 = 1.0_dp / t%mu
+            e1       = (vg2k * t%inv_mu) + vg1k
+            de1_dvg2 = t%inv_mu
             de1_dvg1 = 1.0_dp
         else if (x >= X_MIN_SOFT) then
             exp_x    = exp(x)
             ln1pe    = log(1.0_dp + exp_x)
             sigma    = exp_x / (1.0_dp + exp_x)
-            e1       = (vg2k / t%kp) * ln1pe
-            de1_dvg2 = (ln1pe / t%kp) - sigma * (vg1k / vg2k)
+            e1       = (vg2k * t%inv_kp) * ln1pe
+            de1_dvg2 = (ln1pe * t%inv_kp) - sigma * (vg1k * inv_vg2k)
             de1_dvg1 = sigma
         else
             ! Handles x < -80 AND NaN vg1k safely
@@ -223,29 +239,26 @@ contains
 
         if (.not. (e1 > 0.0_dp)) return
 
-        e1_pow_m1 = e1 ** (t%ex - 1.0_dp)
+        e1_pow_m1 = e1 ** t%ex_m1
         e1_pow    = e1 * e1_pow_m1
         df_de1    = t%ex * e1_pow_m1
 
-        c_p  = (2.0_dp * t%k_health) / t%kg1
-        c_g2 = (2.0_dp * t%k_health) / t%kg2
-
         ! Screen-grid current remains active whenever Vg2k > 0 (even if Vpk <= 0)
-        ig2    = c_g2 * e1_pow + G_MIN_TUBE * vg2k
-        gg2_g2 = c_g2 * df_de1 * de1_dvg2 + G_MIN_TUBE
-        gm_g2  = c_g2 * df_de1 * de1_dvg1
+        ig2    = t%c_g2 * e1_pow + G_MIN_TUBE * vg2k
+        gg2_g2 = t%c_g2 * df_de1 * de1_dvg2 + G_MIN_TUBE
+        gm_g2  = t%c_g2 * df_de1 * de1_dvg1
         if (gg2_g2 < G_MIN_TUBE) gg2_g2 = G_MIN_TUBE
 
         ! Plate current turns on smoothly via atan(Vpk / Kvb) for Vpk > 0
         if (vpk > 0.0_dp) then
-            ratio  = vpk / t%kvb
+            ratio  = vpk * t%inv_kvb
             at_val = atan(ratio)
-            dat_dv = 1.0_dp / (t%kvb * (1.0_dp + ratio * ratio))
+            dat_dv = t%inv_kvb / (1.0_dp + ratio * ratio)
 
-            ip    = c_p * e1_pow * at_val + G_MIN_TUBE * vpk
-            gp    = c_p * e1_pow * dat_dv + G_MIN_TUBE
-            gg2_p = c_p * df_de1 * de1_dvg2 * at_val
-            gm_p  = c_p * df_de1 * de1_dvg1 * at_val
+            ip    = t%c_p * e1_pow * at_val + G_MIN_TUBE * vpk
+            gp    = t%c_p * e1_pow * dat_dv + G_MIN_TUBE
+            gg2_p = t%c_p * df_de1 * de1_dvg2 * at_val
+            gm_p  = t%c_p * df_de1 * de1_dvg1 * at_val
         end if
     end subroutine tube_6l6_eval
 
@@ -278,6 +291,8 @@ contains
         vg1k = vg1 - vk
 
         call tube_6l6_eval(t, vpk, vg2k, vg1k, ip, gp, gg2_p, gm_p, ig2, gg2_g2, gm_g2)
+        t%last_ip  = ip
+        t%last_ig2 = ig2
 
         ! 1. Plate current (np -> nk):
         !    Ip ~ gp*Vp + gg2_p*Vg2 + gm_p*Vg1 - (gp + gg2_p + gm_p)*Vk - i_eq_p

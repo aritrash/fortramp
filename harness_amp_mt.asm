@@ -59,22 +59,22 @@ section .rodata
     oor_limit_f64 dq 1.0e15
 
     align 8
-    ; --- Preamp staging & voicing ---
-    pre_drive_v   dq 3.0
+	; --- Preamp staging & early-2000s scooped nu-metal Recto voicing ---
+    pre_drive_v   dq 2.8            ; Lets V1A stay tight instead of fuzzing Stage 1
     pre_out_trim  dq 0.045
-    pre_gain      dq 0.75
-    pre_bass      dq 0.55
-    pre_mid       dq 0.45
-    pre_treb      dq 0.65
-    pre_cold_rk   dq 39000.0
-    pre_flair_r   dq 18000.0
+    pre_gain      dq 0.72           ; Audio-tapered inside preamp.f90 (0.0..1.0)
+    pre_bass      dq 0.42           ; Tight palm-muted chugs
+    pre_mid       dq 0.28           ; Scooped early-2000s mid pocket
+    pre_treb      dq 0.58           ; Smooth top end
+    pre_cold_rk   dq 39000.0        ; Classic Dual Rec cold-clipper bias
+    pre_flair_r   dq 120000.0       ; Subtle soft-knee LED/Zener warmth (1.0e7 = pure all-tube)
 
-    ; --- Power amp Master, NFB, iron core & 6L6 matching ---
-    pa_drive_v    dq 10.0
+    ; --- Power amp ---
+    pa_drive_v    dq 9.0            ; Cleaner, tighter 6L6 push-pull headroom
     pa_out_trim   dq 0.024
-    pa_presence   dq 0.60
+    pa_presence   dq 0.30           ; Was 0.60 — brings NFB back to tame piercing 2-5 kHz
     pa_nfb_r      dq 47000.0
-    pa_lam_sat    dq 0.70
+    pa_lam_sat    dq 0.85           ; Slightly stiffer iron core for tighter low end
     pa_mismatch   dq 0.0
 
     ; Display scaling factors

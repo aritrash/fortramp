@@ -58,6 +58,12 @@ module ecc83_mod
         real(dp) :: kp       = KP_12AX7
         real(dp) :: kvb      = KVB_12AX7
         real(dp) :: k_health = 1.0_dp     ! Emission scaling (1.0 = nominal tube)
+        real(dp) :: inv_mu   = 1.0_dp / MU_12AX7
+        real(dp) :: inv_kp   = 1.0_dp / KP_12AX7
+        real(dp) :: ex_m1    = EX_12AX7 - 1.0_dp
+        real(dp) :: coeff_p  = 2.0_dp / KG1_12AX7
+        real(dp) :: coeff_dp = (2.0_dp * EX_12AX7) / KG1_12AX7
+        real(dp) :: last_ip  = 0.0_dp
 
         ! Embedded helper devices
         type(sidiode_t)   :: grid_diode
@@ -133,6 +139,13 @@ contains
             t%kvb = KVB_12AX7
         end if
 
+        t%inv_mu   = 1.0_dp / t%mu
+        t%inv_kp   = 1.0_dp / t%kp
+        t%ex_m1    = t%ex - 1.0_dp
+        t%coeff_p  = (2.0_dp * t%k_health) / t%kg1
+        t%coeff_dp = t%coeff_p * t%ex
+        t%last_ip  = 0.0_dp
+
         call sidiode_init_custom(t%grid_diode, ng, nk, IG_IS_12AX7, IG_N_12AX7)
         call capacitor_init(t%cgp, np, ng, CGP_12AX7_UF)
         call capacitor_init(t%cgk, ng, nk, CGK_12AX7_UF)
@@ -168,7 +181,7 @@ contains
         real(dp),      intent(out) :: ip, gp, gm
 
         real(dp) :: s, u, x, exp_x, ln1pe, sigma
-        real(dp) :: e1, de1_dvp, de1_dvg, e1_pow_m1, coeff, did_de1
+        real(dp) :: e1, de1_dvp, de1_dvg, e1_pow_m1, did_de1, inv_s, inv_s2
         logical  :: asymp_pos
 
         ! Cutoff (also catches NaN vpk safely)
@@ -179,9 +192,10 @@ contains
             return
         end if
 
-        s = sqrt(t%kvb + vpk * vpk)
-        u = (1.0_dp / t%mu) + (vgk / s)
-        x = t%kp * u
+        s     = sqrt(t%kvb + vpk * vpk)
+        inv_s = 1.0_dp / s
+        u     = t%inv_mu + vgk * inv_s
+        x     = t%kp * u
 
         ! Numerically stable softplus ln(1 + exp(x)) and sigmoid derivative
         if (x > X_MAX_SOFT) then
@@ -201,7 +215,7 @@ contains
             return
         end if
 
-        e1 = (vpk / t%kp) * ln1pe
+        e1 = (vpk * t%inv_kp) * ln1pe
         if (.not. (e1 > 0.0_dp)) then
             ip = G_MIN_PK * vpk
             gp = G_MIN_PK
@@ -212,19 +226,19 @@ contains
         ! Analytical partials of E1 with respect to Vpk and Vgk.
         ! In the x > 30 regime, simplify algebraically to avoid cancellation:
         !   1/mu + vgk/s - vgk*vpk^2/s^3  ==  1/mu + vgk*kvb/s^3
+        inv_s2 = inv_s * inv_s
         if (asymp_pos) then
-            de1_dvp = (1.0_dp / t%mu) + (vgk * t%kvb) / (s * s * s)
+            de1_dvp = t%inv_mu + (vgk * t%kvb) * (inv_s2 * inv_s)
         else
-            de1_dvp = (ln1pe / t%kp) - sigma * (vgk * vpk * vpk) / (s * s * s)
+            de1_dvp = (ln1pe * t%inv_kp) - sigma * (vgk * vpk * vpk) * (inv_s2 * inv_s)
         end if
-        de1_dvg = (vpk / s) * sigma
+        de1_dvg = (vpk * inv_s) * sigma
 
         ! Koren's SPICE form uses (PWR(E1,EX) + PWRS(E1,EX)) / KG1 = 2 * E1^EX / KG1
-        coeff     = (2.0_dp * t%k_health) / t%kg1
-        e1_pow_m1 = e1 ** (t%ex - 1.0_dp)
-        did_de1   = coeff * t%ex * e1_pow_m1
+        e1_pow_m1 = e1 ** t%ex_m1
+        did_de1   = t%coeff_dp * e1_pow_m1
 
-        ip = coeff * (e1 * e1_pow_m1) + G_MIN_PK * vpk
+        ip = t%coeff_p * (e1 * e1_pow_m1) + G_MIN_PK * vpk
         gp = did_de1 * de1_dvp + G_MIN_PK
         gm = did_de1 * de1_dvg
 
@@ -255,6 +269,7 @@ contains
         vgk = vg - vk
 
         call ecc83_eval(t, vpk, vgk, ip, gp, gm)
+        t%last_ip = ip
 
         ! Linearized plate current leaving np and entering nk:
         !   Ip ~ gp * Vp + gm * Vg - (gp + gm) * Vk - i_eq
