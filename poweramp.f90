@@ -64,6 +64,8 @@ module poweramp_mod
     real(dp),     parameter :: V_DC_TOL     = 1.0e-7_dp
     real(dp),     parameter :: V_NR_TOL     = 1.0e-5_dp
     real(dp),     parameter :: V_DIVERGE    = 1.0e6_dp
+    real(dp),     parameter :: V_STEP_MAX   = 50.0_dp
+    real(dp),     parameter :: DAMP_MIN     = 0.15_dp
 
     ! Component instances (static storage, zero heap allocation)
     type(resistor_t),    save :: r_in, r_g1, r_g2, r_bias, r_tail, r_p1, r_p2
@@ -74,6 +76,9 @@ module poweramp_mod
     type(ecc83_t),       save :: v_pi1, v_pi2
     type(tube_6l6_t),    save :: q1, q2
     type(transformer_t), save :: ot
+
+    ! Pre-assembled static conductance matrix (all 18 resistors)
+    real(dp), save :: G_base(NP, NP) = 0.0_dp
 
     ! Solver configuration and persistent state
     integer(i32), save :: os_factor_s = 4_i32
@@ -135,44 +140,72 @@ contains
         call sidiode_reset(q2%grid_diode,    v_ref(Q2_G))
     end subroutine reset_grid_diodes
 
-    ! Stamp all linear resistors and Norton DC/input rail sources.
-    subroutine stamp_static_parts(G, rhs, i_in, v_bp)
-        real(dp), intent(inout) :: G(NP, NP)
-        real(dp), intent(inout) :: rhs(NP)
-        real(dp), intent(in)    :: i_in, v_bp
+    ! Pre-assemble all 18 fixed resistors into G_base once per voicing change.
+    subroutine build_G_base()
+        real(dp) :: dummy_rhs(NP)
 
-        real(dp) :: v_pi_rail
+        call clear_system(G_base, dummy_rhs, NP)
+
+        call resistor_stamp(r_in,       G_base, NP)
+        call resistor_stamp(r_g1,       G_base, NP)
+        call resistor_stamp(r_g2,       G_base, NP)
+        call resistor_stamp(r_bias,     G_base, NP)
+        call resistor_stamp(r_tail,     G_base, NP)
+        call resistor_stamp(r_p1,       G_base, NP)
+        call resistor_stamp(r_p2,       G_base, NP)
+        call resistor_stamp(r_pres_gnd, G_base, NP)
+        call resistor_stamp(r_pres_r,   G_base, NP)
+        call resistor_stamp(r_nfb,      G_base, NP)
+        call resistor_stamp(r_gl1,      G_base, NP)
+        call resistor_stamp(r_gs1,      G_base, NP)
+        call resistor_stamp(r_sc1,      G_base, NP)
+        call resistor_stamp(r_gl2,      G_base, NP)
+        call resistor_stamp(r_gs2,      G_base, NP)
+        call resistor_stamp(r_sc2,      G_base, NP)
+        call resistor_stamp(r_ct,       G_base, NP)
+        call resistor_stamp(r_spk,      G_base, NP)
+    end subroutine build_G_base
+
+    ! Build the constant Norton input + DC rail RHS vector for one substep.
+    ! All 8 source nodes are distinct, so direct assignments match stamp_current_source.
+    subroutine build_rhs_sub(rhs_sub, i_in, v_bp)
+        real(dp), intent(out) :: rhs_sub(NP)
+        real(dp), intent(in)  :: i_in, v_bp
+
+        integer(i32) :: i
+        real(dp)     :: v_pi_rail
+
+        do i = 1_i32, NP
+            rhs_sub(i) = 0.0_dp
+        end do
 
         v_pi_rail = PI_RATIO * v_bp
 
-        call resistor_stamp(r_in,       G, NP)
-        call resistor_stamp(r_g1,       G, NP)
-        call resistor_stamp(r_g2,       G, NP)
-        call resistor_stamp(r_bias,     G, NP)
-        call resistor_stamp(r_tail,     G, NP)
-        call resistor_stamp(r_p1,       G, NP)
-        call resistor_stamp(r_p2,       G, NP)
-        call resistor_stamp(r_pres_gnd, G, NP)
-        call resistor_stamp(r_pres_r,   G, NP)
-        call resistor_stamp(r_nfb,      G, NP)
-        call resistor_stamp(r_gl1,      G, NP)
-        call resistor_stamp(r_gs1,      G, NP)
-        call resistor_stamp(r_sc1,      G, NP)
-        call resistor_stamp(r_gl2,      G, NP)
-        call resistor_stamp(r_gs2,      G, NP)
-        call resistor_stamp(r_sc2,      G, NP)
-        call resistor_stamp(r_ct,       G, NP)
-        call resistor_stamp(r_spk,      G, NP)
+        rhs_sub(P_IN)  = i_in
+        rhs_sub(P_P1)  = v_pi_rail * r_p1%g
+        rhs_sub(P_P2)  = v_pi_rail * r_p2%g
+        rhs_sub(Q1_G0) = V_BIAS_NEG * r_gl1%g
+        rhs_sub(Q2_G0) = V_BIAS_NEG * r_gl2%g
+        rhs_sub(Q1_S)  = v_bp * r_sc1%g
+        rhs_sub(Q2_S)  = v_bp * r_sc2%g
+        rhs_sub(N_BCT) = v_bp * r_ct%g
+    end subroutine build_rhs_sub
 
-        call stamp_current_source(rhs, NP, 0_i32, P_IN,  i_in)
-        call stamp_current_source(rhs, NP, 0_i32, P_P1,  v_pi_rail * r_p1%g)
-        call stamp_current_source(rhs, NP, 0_i32, P_P2,  v_pi_rail * r_p2%g)
-        call stamp_current_source(rhs, NP, 0_i32, Q1_G0, V_BIAS_NEG * r_gl1%g)
-        call stamp_current_source(rhs, NP, 0_i32, Q2_G0, V_BIAS_NEG * r_gl2%g)
-        call stamp_current_source(rhs, NP, 0_i32, Q1_S,  v_bp * r_sc1%g)
-        call stamp_current_source(rhs, NP, 0_i32, Q2_S,  v_bp * r_sc2%g)
-        call stamp_current_source(rhs, NP, 0_i32, N_BCT, v_bp * r_ct%g)
-    end subroutine stamp_static_parts
+    ! Copy pre-assembled static matrix and substep RHS (column-major, no memcpy).
+    subroutine load_static_system(G, rhs, rhs_sub)
+        real(dp), intent(out) :: G(NP, NP)
+        real(dp), intent(out) :: rhs(NP)
+        real(dp), intent(in)  :: rhs_sub(NP)
+
+        integer(i32) :: i, j
+
+        do j = 1_i32, NP
+            do i = 1_i32, NP
+                G(i, j) = G_base(i, j)
+            end do
+            rhs(j) = rhs_sub(j)
+        end do
+    end subroutine load_static_system
 
     ! Compute total instantaneous DC current drawn from the main B+ reservoir (A).
     function measure_bplus_draw(v_sol) result(i_draw)
@@ -191,12 +224,11 @@ contains
 
     ! Solve coupled DC operating point of PI + 6L6 pair + OT + B+ sag equilibrium.
     subroutine solve_all_dc()
-        real(dp)     :: G(NP, NP), rhs(NP), vg(NP), vn(NP)
+        real(dp)     :: G(NP, NP), rhs(NP), rhs_sub(NP), vg(NP), vn(NP)
         real(dp)     :: max_dv, dv, alpha, i_draw, v_bp_target
         integer(i32) :: outer, iter, i, info
         logical      :: lim1, lim2, lim3, lim4, any_lim, inner_ok, fin
 
-        ! Initial guess near expected Class AB operating point
         v_bplus_s = clamp_val(v_tx_s - 0.090_dp * r_sag_s, 200.0_dp, 500.0_dp, 440.0_dp)
 
         vg          = 0.0_dp
@@ -220,11 +252,11 @@ contains
 
         do outer = 1_i32, MAX_DC_OUTER
             call reset_grid_diodes(vg)
+            call build_rhs_sub(rhs_sub, 0.0_dp, v_bplus_s)
             inner_ok = .false.
 
             do iter = 1_i32, MAX_DC_ITERS
-                call clear_system(G, rhs, NP)
-                call stamp_static_parts(G, rhs, 0.0_dp, v_bplus_s)
+                call load_static_system(G, rhs, rhs_sub)
 
                 ! dt = 0.0 leaves all capacitors open and pins OT EMF e = 0 V
                 call ecc83_stamp(v_pi1, G, rhs, NP, vg, 0.0_dp, cap_mode_s, lim1)
@@ -249,15 +281,16 @@ contains
                 end do
                 if (.not. fin) exit
 
+                if (max_dv <= V_DC_TOL .and. .not. any_lim) then
+                    vg = vn
+                    inner_ok = .true.
+                    exit
+                end if
+
                 alpha = 1.0_dp / (1.0_dp + max_dv / 15.0_dp)
                 do i = 1_i32, NP
                     vg(i) = vg(i) + alpha * (vn(i) - vg(i))
                 end do
-
-                if (max_dv <= V_DC_TOL .and. .not. any_lim) then
-                    inner_ok = .true.
-                    exit
-                end if
             end do
 
             if (.not. inner_ok) exit
@@ -273,7 +306,6 @@ contains
 
         if (.not. inner_ok) fail_count_s = fail_count_s + 1_i32
 
-        ! Preload every reactive state and OT equilibrium flux (handles mismatched 6L6s)
         call capacitor_reset(c_in,   vg(P_IN)   - vg(P_G1))
         call capacitor_reset(c_g2,   vg(P_G2)   - vg(P_FB))
         call capacitor_reset(c_pres, vg(P_PRES))
@@ -294,7 +326,6 @@ contains
     end subroutine solve_all_dc
 
     ! Initialize power-amp parts with default Silicon / Modern voicing.
-    ! Exact same 5-argument ABI signature as clipper_init, triode_init, preamp_init.
     subroutine poweramp_init(fs_hz, os_factor, cap_mode, drive_v, out_trim) &
             bind(C, name="poweramp_init")
         real(dp),     value, intent(in) :: fs_hz, drive_v, out_trim
@@ -349,16 +380,10 @@ contains
         call ecc83_init(v_pi1, P_P1, P_G1, P_K, 1.0_dp)
         call ecc83_init(v_pi2, P_P2, P_G2, P_K, 1.0_dp)
 
-        ! Default Modern voicing: Silicon rectifier, crisp Presence, 0.70 Wb OT iron
         call poweramp_set_voicing(0.60_dp, 47000.0_dp, 0.70_dp, 0.0_dp, RECT_SILICON)
     end subroutine poweramp_init
 
-    ! Set power-amp voicing parameters (4 floats in xmm0..xmm3, rect_mode in edi).
-    !   presence  : 0.0..1.0 (0 = dark flat NFB, 1 = heavy HF NFB bypass)
-    !   nfb_r     : global feedback resistor in Ohms (47k tight, 100k loose, 1e7 off)
-    !   lam_sat   : OT saturation flux linkage in Wb (0.6-0.9 bloom, 0.0 linear)
-    !   mismatch  : 0.0..0.35 (scales Q2 k_health to 1.0 - mismatch)
-    !   rect_mode : 0 = Silicon diodes (RECT_SILICON), 1 = 5U4GB tube (RECT_TUBE)
+    ! Set power-amp voicing parameters and rebuild pre-assembled G_base.
     subroutine poweramp_set_voicing(presence, nfb_r, lam_sat, mismatch, rect_mode) &
             bind(C, name="poweramp_set_voicing")
         real(dp),     value, intent(in) :: presence, nfb_r, lam_sat, mismatch
@@ -384,7 +409,9 @@ contains
         call resistor_set_value(r_pres_r, pres_ohms)
         call resistor_set_value(r_nfb,    nfb_val)
 
-        ! Re-init 6L6GC pair (for mismatch) and OT core (for lam_sat)
+        ! Rebuild static conductance matrix after updating resistors
+        call build_G_base()
+
         call tube_6l6_init(q1, Q1_P, Q1_S, Q1_G, 0_i32, 1.0_dp)
         call tube_6l6_init(q2, Q2_P, Q2_S, Q2_G, 0_i32, 1.0_dp - mm_s)
         call transformer_init(ot, Q1_P, N_BCT, Q2_P, N_OUT, 0_i32, N_E, &
@@ -399,26 +426,29 @@ contains
         call solve_all_dc()
     end subroutine poweramp_set_voicing
 
-    ! Solve one oversampled substep of the coupled 20-unknown power amp.
+    ! Solve one oversampled substep using pre-assembled G_base and adaptive NR damping.
     subroutine step_power(v_in, v_out)
         real(dp), intent(in)  :: v_in
         real(dp), intent(out) :: v_out
 
-        real(dp)     :: G(NP, NP), rhs(NP), vg(NP), vn(NP)
-        real(dp)     :: i_in, max_dv, dv, i_draw, a_sag
+        real(dp)     :: G(NP, NP), rhs(NP), rhs_sub(NP), vg(NP), vn(NP)
+        real(dp)     :: i_in, max_dv, prev_dv, dv, damp, alpha, i_draw, a_sag
         integer(i32) :: iter, iters_used, i, info
         logical      :: lim1, lim2, lim3, lim4, any_lim, ok, fin
 
-        i_in       = v_in * r_in%g
+        i_in = v_in * r_in%g
+        call build_rhs_sub(rhs_sub, i_in, v_bplus_s)
+
         vg         = vp_prev
         ok         = .false.
+        damp       = 1.0_dp
+        prev_dv    = 1.0e30_dp
         iters_used = MAX_NR_ITERS
         total_substeps_s = total_substeps_s + 1_c_int64_t
 
         do iter = 1_i32, MAX_NR_ITERS
             iters_used = iter
-            call clear_system(G, rhs, NP)
-            call stamp_static_parts(G, rhs, i_in, v_bplus_s)
+            call load_static_system(G, rhs, rhs_sub)
 
             call capacitor_stamp(c_in,   G, rhs, NP, dt_sub_s, cap_mode_s)
             call capacitor_stamp(c_g2,   G, rhs, NP, dt_sub_s, cap_mode_s)
@@ -448,10 +478,34 @@ contains
             end do
             if (.not. fin) exit
 
-            vg = vn
+            ! Check true undamped Newton residual before applying step damping
             if (max_dv <= V_NR_TOL .and. .not. any_lim) then
+                vg = vn
                 ok = .true.
                 exit
+            end if
+
+            ! Adaptive damping breaks 2-cycles near Vpk=0 or hard grid knees
+            if (iter >= 6_i32) then
+                if (max_dv > 0.90_dp * prev_dv) then
+                    damp = max(DAMP_MIN, 0.5_dp * damp)
+                else if (max_dv < 0.50_dp * prev_dv .and. damp < 1.0_dp) then
+                    damp = min(1.0_dp, 1.25_dp * damp)
+                end if
+            end if
+            prev_dv = max_dv
+
+            alpha = damp
+            if (max_dv > V_STEP_MAX) then
+                alpha = min(alpha, V_STEP_MAX / max_dv)
+            end if
+
+            if (alpha >= 1.0_dp) then
+                vg = vn
+            else
+                do i = 1_i32, NP
+                    vg(i) = vg(i) + alpha * (vn(i) - vg(i))
+                end do
             end if
         end do
 
@@ -535,7 +589,7 @@ contains
         total_iters    = total_iters_s
     end subroutine poweramp_get_stats
 
-    ! Retrieve DC snapshot (V, A, Wb) to verify bias, 6L6 match, and core flux.
+    ! Retrieve DC snapshot (V, A, Wb).
     subroutine poweramp_get_dc(v_bplus, v_pi_p1, q1_ip, q2_ip, flux_dc) &
             bind(C, name="poweramp_get_dc")
         real(dp), intent(out) :: v_bplus, v_pi_p1, q1_ip, q2_ip, flux_dc
